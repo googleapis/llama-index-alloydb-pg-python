@@ -47,6 +47,13 @@ TRUE_CONDITION = "Is 2 + 2 equal to 4?"
 FALSE_CONDITION = "Is 2 + 2 equal to 5?"
 SUMMARY_INSTRUCTIONS = "Start with the word SUMMARY: and use at most 25 words."
 UNKNOWN_MODEL_ID = "no_such_model_" + uuid.uuid4().hex
+CLASSIFY_TEXT = "This is a sales report for Q1."
+CLASSIFY_CATEGORIES = ["Report", "Invoice", "Memo"]
+UNAVAILABLE_SQLSTATES = {
+    "42883": "the function does not exist (google_ml_integration is too old)",
+    "0A000": "the function is not supported on this PostgreSQL version",
+    "GAV07": "the AlloyDB service agent may not call Vertex AI",
+}
 
 
 def get_env_var(key: str, desc: str) -> str:
@@ -161,20 +168,74 @@ class TestAlloyDBToolSpecAsync:
         assert await tool_spec.aevaluate_condition(TRUE_CONDITION) is True
         assert await tool_spec.aevaluate_condition(FALSE_CONDITION) is False
 
+    async def test_aclassify(self, tool_spec):
+        try:
+            result = await tool_spec.aclassify(CLASSIFY_TEXT, CLASSIFY_CATEGORIES)
+        except DBAPIError as e:
+            sqlstate = getattr(e.orig, "sqlstate", None)
+            if sqlstate in UNAVAILABLE_SQLSTATES:
+                pytest.skip(
+                    f"classify is unavailable (SQLSTATE {sqlstate}): "
+                    f"{UNAVAILABLE_SQLSTATES[sqlstate]}."
+                )
+            raise
+        assert result == "Report"
+        multi = await tool_spec.aclassify(
+            "The government announced new regulations on AI development, citing"
+            " both economic opportunities and potential security risks.",
+            [
+                ["politics", "Questions about politics"],
+                ["technology", "Questions about technology"],
+                ["security", "Questions about security"],
+            ],
+            output_mode="multi",
+        )
+        labels = {label.strip() for label in multi.split(",")}
+        assert labels.issubset({"politics", "technology", "security"})
+        assert "technology" in labels
+
     async def test_to_tool_list(self, tool_spec):
         tools = tool_spec.to_tool_list()
         names = [tool.metadata.name for tool in tools]
-        assert names == ["analyze_sentiment", "summarize", "evaluate_condition"]
+        assert names == [
+            "analyze_sentiment",
+            "summarize",
+            "evaluate_condition",
+            "classify",
+        ]
         for tool in tools:
             assert isinstance(tool, FunctionTool)
             assert tool.async_fn == getattr(tool_spec, f"a{tool.metadata.name}")
-        sentiment, summarize, condition = tools
+        sentiment, summarize, condition, classify = tools
         assert "positive, negative or neutral" in sentiment.metadata.description
         schema = summarize.metadata.get_parameters_dict()
         assert list(schema["properties"]) == ["text", "instructions"]
         assert schema["required"] == ["text"]
+        classify_schema = classify.metadata.get_parameters_dict()
+        assert list(classify_schema["properties"]) == [
+            "text",
+            "categories",
+            "output_mode",
+            "examples",
+        ]
+        assert classify_schema["required"] == ["text", "categories"]
         assert (await sentiment.acall(text=NEGATIVE_TEXT)).raw_output == "negative"
         assert (await condition.acall(condition=TRUE_CONDITION)).raw_output is True
+
+    async def test_classify_validation(self, engine):
+        spec = AlloyDBToolSpec(engine)
+        with pytest.raises(ValueError, match="text must be a non-empty string"):
+            await spec.aclassify("   ", CLASSIFY_CATEGORIES)
+        with pytest.raises(ValueError, match="categories must be a non-empty list"):
+            await spec.aclassify(CLASSIFY_TEXT, [])
+        with pytest.raises(ValueError, match="categories entry must be"):
+            await spec.aclassify(CLASSIFY_TEXT, ["   "])
+        with pytest.raises(ValueError, match="2D list"):
+            await spec.aclassify(CLASSIFY_TEXT, [["only_one"]])
+        with pytest.raises(ValueError, match="output_mode must be one of"):
+            await spec.aclassify(CLASSIFY_TEXT, CLASSIFY_CATEGORIES, output_mode="bad")
+        with pytest.raises(ValueError, match="examples must be a non-empty string"):
+            await spec.aclassify(CLASSIFY_TEXT, CLASSIFY_CATEGORIES, examples="   ")
 
     async def test_blank_input(self, engine):
         spec = AlloyDBToolSpec(engine)
@@ -232,3 +293,23 @@ class TestAlloyDBToolSpecSync:
         assert tool_spec.evaluate_condition(TRUE_CONDITION) is True
         condition = tool_spec.to_tool_list()[2]
         assert condition.call(condition=FALSE_CONDITION).raw_output is False
+
+    async def test_classify(self, tool_spec):
+        try:
+            result = tool_spec.classify(CLASSIFY_TEXT, CLASSIFY_CATEGORIES)
+        except DBAPIError as e:
+            sqlstate = getattr(e.orig, "sqlstate", None)
+            if sqlstate in UNAVAILABLE_SQLSTATES:
+                pytest.skip(
+                    f"classify is unavailable (SQLSTATE {sqlstate}): "
+                    f"{UNAVAILABLE_SQLSTATES[sqlstate]}."
+                )
+            raise
+        assert result == "Report"
+        classify_tool = tool_spec.to_tool_list()[3]
+        assert (
+            classify_tool.call(
+                text=CLASSIFY_TEXT, categories=CLASSIFY_CATEGORIES
+            ).raw_output
+            == "Report"
+        )
