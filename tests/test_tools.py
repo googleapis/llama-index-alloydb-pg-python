@@ -170,7 +170,9 @@ class TestAlloyDBToolSpecAsync:
 
     async def test_aclassify(self, tool_spec):
         try:
-            result = await tool_spec.aclassify(CLASSIFY_TEXT, CLASSIFY_CATEGORIES)
+            result = await tool_spec.aclassify(
+                CLASSIFY_TEXT, categories=CLASSIFY_CATEGORIES
+            )
         except DBAPIError as e:
             sqlstate = getattr(e.orig, "sqlstate", None)
             if sqlstate in UNAVAILABLE_SQLSTATES:
@@ -183,7 +185,7 @@ class TestAlloyDBToolSpecAsync:
         multi = await tool_spec.aclassify(
             "The government announced new regulations on AI development, citing"
             " both economic opportunities and potential security risks.",
-            [
+            categories=[
                 ["politics", "Questions about politics"],
                 ["technology", "Questions about technology"],
                 ["security", "Questions about security"],
@@ -225,17 +227,21 @@ class TestAlloyDBToolSpecAsync:
     async def test_classify_validation(self, engine):
         spec = AlloyDBToolSpec(engine)
         with pytest.raises(ValueError, match="text must be a non-empty string"):
-            await spec.aclassify("   ", CLASSIFY_CATEGORIES)
+            await spec.aclassify("   ", categories=CLASSIFY_CATEGORIES)
         with pytest.raises(ValueError, match="categories must be a non-empty list"):
-            await spec.aclassify(CLASSIFY_TEXT, [])
+            await spec.aclassify(CLASSIFY_TEXT, categories=[])
         with pytest.raises(ValueError, match="categories entry must be"):
-            await spec.aclassify(CLASSIFY_TEXT, ["   "])
+            await spec.aclassify(CLASSIFY_TEXT, categories=["   "])
         with pytest.raises(ValueError, match="2D list"):
-            await spec.aclassify(CLASSIFY_TEXT, [["only_one"]])
+            await spec.aclassify(CLASSIFY_TEXT, categories=[["only_one"]])
         with pytest.raises(ValueError, match="output_mode must be one of"):
-            await spec.aclassify(CLASSIFY_TEXT, CLASSIFY_CATEGORIES, output_mode="bad")
+            await spec.aclassify(
+                CLASSIFY_TEXT, categories=CLASSIFY_CATEGORIES, output_mode="bad"
+            )
         with pytest.raises(ValueError, match="examples must be a non-empty string"):
-            await spec.aclassify(CLASSIFY_TEXT, CLASSIFY_CATEGORIES, examples="   ")
+            await spec.aclassify(
+                CLASSIFY_TEXT, categories=CLASSIFY_CATEGORIES, examples="   "
+            )
 
     async def test_blank_input(self, engine):
         spec = AlloyDBToolSpec(engine)
@@ -296,7 +302,7 @@ class TestAlloyDBToolSpecSync:
 
     async def test_classify(self, tool_spec):
         try:
-            result = tool_spec.classify(CLASSIFY_TEXT, CLASSIFY_CATEGORIES)
+            result = tool_spec.classify(CLASSIFY_TEXT, categories=CLASSIFY_CATEGORIES)
         except DBAPIError as e:
             sqlstate = getattr(e.orig, "sqlstate", None)
             if sqlstate in UNAVAILABLE_SQLSTATES:

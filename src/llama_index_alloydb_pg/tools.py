@@ -254,8 +254,8 @@ class AlloyDBToolSpec(BaseToolSpec):
     def classify(
         self,
         text: str,
-        categories: _CategoriesType,
         *,
+        categories: _CategoriesType,
         output_mode: Optional[str] = None,
         examples: Optional[str] = None,
     ) -> str:
@@ -291,8 +291,8 @@ class AlloyDBToolSpec(BaseToolSpec):
     async def aclassify(
         self,
         text: str,
-        categories: _CategoriesType,
         *,
+        categories: _CategoriesType,
         output_mode: Optional[str] = None,
         examples: Optional[str] = None,
     ) -> str:
