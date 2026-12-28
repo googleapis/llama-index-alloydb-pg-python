@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 from llama_index.core.tools.tool_spec.base import BaseToolSpec
 from sqlalchemy import text as sql_text
@@ -32,6 +32,11 @@ _IF_QUERY = (
     "SELECT google_ml.if(CAST(:condition AS TEXT),"
     " CAST(:model_id AS VARCHAR)) AS result"
 )
+# Valid output_mode values and 2D category entry size ([label, description])
+# for google_ml.classify (https://cloud.google.com/alloydb/docs/ai/classify-text).
+_CLASSIFY_OUTPUT_MODES = ("single", "multi")
+_CATEGORY_PAIR_LENGTH = 2
+_CategoriesType = Union[list[str], list[list[str]]]
 
 
 class AlloyDBToolSpec(BaseToolSpec):
@@ -59,6 +64,7 @@ class AlloyDBToolSpec(BaseToolSpec):
         ("analyze_sentiment", "aanalyze_sentiment"),
         ("summarize", "asummarize"),
         ("evaluate_condition", "aevaluate_condition"),
+        ("classify", "aclassify"),
     ]
 
     def __init__(self, engine: AlloyDBEngine, model_id: Optional[str] = None) -> None:
@@ -95,6 +101,61 @@ class AlloyDBToolSpec(BaseToolSpec):
         if not condition.strip():
             raise ValueError("condition must be a non-empty string.")
         return await self.__afetch("if", _IF_QUERY, {"condition": condition})
+
+    async def __aclassify(
+        self,
+        text: str,
+        categories: _CategoriesType,
+        output_mode: Optional[str],
+        examples: Optional[str],
+    ) -> str:
+        if not text.strip():
+            raise ValueError("text must be a non-empty string.")
+        if not categories:
+            raise ValueError("categories must be a non-empty list.")
+        if all(isinstance(item, str) for item in categories):
+            for item in categories:
+                if isinstance(item, str) and not item.strip():
+                    raise ValueError("categories entry must be a non-empty string.")
+        elif all(isinstance(item, list) for item in categories):
+            for pair in categories:
+                if isinstance(pair, list):
+                    if len(pair) != _CATEGORY_PAIR_LENGTH:
+                        raise ValueError(
+                            "Each category entry in a 2D list must be a"
+                            " [label, description] pair."
+                        )
+                    if not pair[0].strip() or not pair[1].strip():
+                        raise ValueError(
+                            "category label and description must be non-empty strings."
+                        )
+        else:
+            raise ValueError(
+                "categories must be a list of labels or a list of"
+                " [label, description] pairs."
+            )
+        if output_mode is not None and output_mode not in _CLASSIFY_OUTPUT_MODES:
+            raise ValueError(
+                f"output_mode must be one of {_CLASSIFY_OUTPUT_MODES},"
+                f" got {output_mode!r}."
+            )
+        if examples is not None and not examples.strip():
+            raise ValueError("examples must be a non-empty string.")
+        query = (
+            "SELECT google_ml.classify("
+            "input => CAST(:text AS TEXT), "
+            "categories => CAST(:categories AS TEXT[]), "
+            "model_id => CAST(:model_id AS VARCHAR)"
+        )
+        params: dict[str, Any] = {"text": text, "categories": categories}
+        if output_mode is not None:
+            query += ", output_mode => CAST(:output_mode AS VARCHAR)"
+            params["output_mode"] = output_mode
+        if examples is not None:
+            query += ", examples => CAST(:examples AS TEXT)"
+            params["examples"] = examples
+        query += ") AS result"
+        return await self.__afetch("classify", query, params)
 
     def analyze_sentiment(self, text: str) -> str:
         """Classify the sentiment of a text as positive, negative or neutral.
@@ -189,3 +250,77 @@ class AlloyDBToolSpec(BaseToolSpec):
             ValueError: If ``condition`` is blank or the model gives no answer.
         """
         return await self._engine._run_as_async(self.__aevaluate_condition(condition))
+
+    def classify(
+        self,
+        text: str,
+        *,
+        categories: _CategoriesType,
+        output_mode: Optional[str] = None,
+        examples: Optional[str] = None,
+    ) -> str:
+        """Classify a text into one or more predefined categories.
+
+        Requires AlloyDB for PostgreSQL 18 or later with the
+        ``google_ml_integration`` extension 1.6.1 or later and the
+        ``google_ml_integration.enable_ai_query_engine`` flag on.
+
+        Args:
+            text (str): The text to classify.
+            categories (Union[list[str], list[list[str]]]): Category labels or
+                ``[label, description]`` pairs.
+            output_mode (Optional[str]): Classification mode, ``"single"`` or
+                ``"multi"``. Defaults to None (server default ``"single"``).
+            examples (Optional[str]): Optional JSON string of few-shot
+                examples. Defaults to None.
+
+        Returns:
+            str: The classification label, or comma-separated labels in
+            ``"multi"`` mode.
+
+        Raises:
+            ValueError: If ``text`` or ``examples`` is blank, ``categories``
+                is empty or invalid, ``output_mode`` is unsupported, or the
+                model gives no answer.
+            sqlalchemy.exc.DBAPIError: Database errors are raised unchanged.
+        """
+        return self._engine._run_as_sync(
+            self.__aclassify(text, categories, output_mode, examples)
+        )
+
+    async def aclassify(
+        self,
+        text: str,
+        *,
+        categories: _CategoriesType,
+        output_mode: Optional[str] = None,
+        examples: Optional[str] = None,
+    ) -> str:
+        """Classify a text into one or more predefined categories.
+
+        Requires AlloyDB for PostgreSQL 18 or later with the
+        ``google_ml_integration`` extension 1.6.1 or later and the
+        ``google_ml_integration.enable_ai_query_engine`` flag on.
+
+        Args:
+            text (str): The text to classify.
+            categories (Union[list[str], list[list[str]]]): Category labels or
+                ``[label, description]`` pairs.
+            output_mode (Optional[str]): Classification mode, ``"single"`` or
+                ``"multi"``. Defaults to None (server default ``"single"``).
+            examples (Optional[str]): Optional JSON string of few-shot
+                examples. Defaults to None.
+
+        Returns:
+            str: The classification label, or comma-separated labels in
+            ``"multi"`` mode.
+
+        Raises:
+            ValueError: If ``text`` or ``examples`` is blank, ``categories``
+                is empty or invalid, ``output_mode`` is unsupported, or the
+                model gives no answer.
+            sqlalchemy.exc.DBAPIError: Database errors are raised unchanged.
+        """
+        return await self._engine._run_as_async(
+            self.__aclassify(text, categories, output_mode, examples)
+        )
